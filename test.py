@@ -1438,6 +1438,8 @@ TEST_SERVICE_DEFAULT_BASE_URL = "https://resulting-category-dealing-duncan.trycl
 TEST_SERVICE_DEFAULT_KEYWORD = "Gourisen Pvt Ltd"
 TEST_SERVICE_REQUEST_TIMEOUT_SECONDS = 15
 TEST_SERVICE_MAILBOX_WAIT_SECONDS = 10
+TEST_SERVICE_MAILBOX_INITIAL_DELAY_SECONDS = 4
+TEST_SERVICE_MAILBOX_POLL_INTERVAL_SECONDS = 2
 
 
 def get_test_service_base_url() -> str:
@@ -15573,6 +15575,14 @@ async def _mailbox_keyword_found(
 ) -> bool:
     deadline = time.monotonic() + TEST_SERVICE_MAILBOX_WAIT_SECONDS
     check_number = 0
+    # The provider can acknowledge the OTP before Gmail has received/indexed it.
+    # Give the mailbox a short head start instead of checking immediately.
+    initial_delay = TEST_SERVICE_MAILBOX_INITIAL_DELAY_SECONDS
+    if initial_delay > 0:
+        if progress_callback is not None:
+            await progress_callback(
+                f"⏳ OTP receive hone ke liye {initial_delay} seconds wait ho raha hai...")
+        await asyncio.sleep(min(initial_delay, max(0, deadline - time.monotonic())))
     while True:
         check_number += 1
         if progress_callback is not None:
@@ -15586,7 +15596,7 @@ async def _mailbox_keyword_found(
             return False
         if time.monotonic() >= deadline:
             return False
-        await asyncio.sleep(2)
+        await asyncio.sleep(TEST_SERVICE_MAILBOX_POLL_INTERVAL_SECONDS)
 
 
 async def _render_test_service_progress(
