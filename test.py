@@ -156,13 +156,14 @@ TELEGRAM_HTTP_READ_TIMEOUT = _bounded_env_float(
 MONGO_URI = os.getenv("MONGO_URI", "").strip()
 if not MONGO_URI:
     raise RuntimeError("MONGO_URI environment variable is required")
+MONGO_DB_NAME = os.getenv("MONGO_DB_NAME", "krishna_otp_bot_test").strip() or "krishna_otp_bot_test"
 mongo_client = AsyncIOMotorClient(
     MONGO_URI,
     maxPoolSize=MONGO_MAX_POOL_SIZE,
     minPoolSize=MONGO_MIN_POOL_SIZE,
     maxIdleTimeMS=50000
 )
-db = mongo_client["krishna_otp_bot"]
+db = mongo_client[MONGO_DB_NAME]
 
 
 def replace_closed_mongo_client() -> None:
@@ -180,7 +181,7 @@ def replace_closed_mongo_client() -> None:
         minPoolSize=MONGO_MIN_POOL_SIZE,
         maxIdleTimeMS=50000,
     )
-    db = mongo_client["krishna_otp_bot"]
+    db = mongo_client[MONGO_DB_NAME]
     for name in tuple(globals()):
         if name.startswith("col_"):
             globals()[name] = db[name[4:]]
