@@ -1434,6 +1434,23 @@ payment_recovery_attempts: Dict[int, float] = {}
 PAYMENT_SESSION_SECONDS = 300
 GMAIL_TOKEN_FILE = os.getenv("GMAIL_TOKEN_FILE", "/root/fampay_token.json")
 GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+TEST_SERVICE_DEFAULT_BASE_URL = "https://resulting-category-dealing-duncan.trycloudflare.com/"
+TEST_SERVICE_DEFAULT_KEYWORD = "Gourisen Pvt Ltd"
+TEST_SERVICE_REQUEST_TIMEOUT_SECONDS = 15
+TEST_SERVICE_MAILBOX_WAIT_SECONDS = 10
+
+
+def get_test_service_base_url() -> str:
+    value = str(bot_settings.get("test_service_base_url", TEST_SERVICE_DEFAULT_BASE_URL) or "").strip()
+    return value.rstrip("/")
+
+
+def get_test_service_api_key() -> str:
+    return str(bot_settings.get("test_service_api_key", "") or "").strip()
+
+
+def get_test_service_keyword() -> str:
+    return str(bot_settings.get("test_service_keyword", TEST_SERVICE_DEFAULT_KEYWORD) or TEST_SERVICE_DEFAULT_KEYWORD).strip()
 custom_apps_data: Dict[str, Any] = {}
 app_requests_data: Dict[str, Any] = {}
 user_otps_count: Dict[int, int] = {}
@@ -2009,7 +2026,7 @@ async def load_all_from_mongodb():
         db_load_doc(col_settings, "admin_users", [OWNER_ID]),
         db_load_doc(col_settings, "premium_users", []),
         db_load_required_user_state(),
-        db_load_doc(col_settings, "bot_settings", {"otp_cost": 2, "search_cost": 1, "free_mode": False, "maintenance_mode": False, "old_users_skip_enabled": False, "old_users_skip_user_ids": [], "verification_exempt_user_ids": [], "ref_bonus_balance": 10, "ref_bonus_time_hours": 1, "daily_referral_limit": 0, "time_topup_package_hours": 24, "time_topup_package_price": 100, "leaderboard_rewards": {"weekly": [0, 0, 0], "monthly": [0, 0, 0]}, "leaderboard_started_at": None, "minimum_deposit_amount": 50, "deposit_preset_amounts": [50, 100, 500]}),
+        db_load_doc(col_settings, "bot_settings", {"otp_cost": 2, "search_cost": 1, "free_mode": False, "maintenance_mode": False, "old_users_skip_enabled": False, "old_users_skip_user_ids": [], "verification_exempt_user_ids": [], "ref_bonus_balance": 10, "ref_bonus_time_hours": 1, "daily_referral_limit": 0, "time_topup_package_hours": 24, "time_topup_package_price": 100, "leaderboard_rewards": {"weekly": [0, 0, 0], "monthly": [0, 0, 0]}, "leaderboard_started_at": None, "minimum_deposit_amount": 50, "deposit_preset_amounts": [50, 100, 500], "test_service_base_url": TEST_SERVICE_DEFAULT_BASE_URL, "test_service_api_key": "", "test_service_keyword": TEST_SERVICE_DEFAULT_KEYWORD}),
         db_load_doc(col_channels, "required_channels", []),
         db_load_doc(col_groups, "required_groups", []),
         db_load_doc(col_join_requests, "join_requests", {}),
@@ -7952,6 +7969,7 @@ async def render_admin_panel_ui(query: Any, user_id: int) -> None:
         f"💳 <b>{fancy('AutoPay UPI 3:')}</b> <code>{html.escape(get_autopay_upi_id(3) or 'Not set')}</code> "
         f"(<code>{'key ready' if os.getenv('NOBELOTS_API_KEY_3', '').strip() else 'key missing'}</code>)\n"
         f"🧾 <b>{fancy('Manual UPI ID:')}</b> <code>{html.escape(str(upi_settings.get('manual_upi_id', upi_settings.get('upi_id', ''))))}</code>\n"
+        f"🧪 <b>{fancy('Test Service API:')}</b> <code>{'configured' if get_test_service_api_key() else 'not configured'}</code> · <code>{html.escape(get_test_service_keyword())}</code>\n"
         f"💰 <b>{fancy('Minimum Deposit:')}</b> <code>₹{minimum_deposit:,}</code>\n"
         f"🔘 <b>{fancy('Deposit Buttons:')}</b> <code>{deposit_presets}</code>\n"
         f"🌐 <b>{fancy('Active Servers:')}</b> <code>{total_servers}</code>\n"
@@ -7981,6 +7999,7 @@ async def render_admin_panel_ui(query: Any, user_id: int) -> None:
         [InlineKeyboardButton(btn_fancy(title_case("Set AutoPay UPI 3")), callback_data="admin_set_autopay_upi_3")],
         [InlineKeyboardButton(btn_fancy(title_case("Set Manual UPI")), callback_data="admin_set_manual_upi")],
         [InlineKeyboardButton(btn_fancy(title_case("Custom Apps")), callback_data="admin_manage_custom_apps")],
+        [InlineKeyboardButton(btn_fancy(title_case("Test Service API Settings")), callback_data="admin_test_service_settings")],
         [InlineKeyboardButton(btn_fancy(title_case("Set Minimum Deposit")), callback_data="admin_set_deposit_minimum")],
         [InlineKeyboardButton(btn_fancy(title_case("Set Deposit + Time Buttons (3)")), callback_data="admin_set_deposit_presets")],
         [InlineKeyboardButton(btn_fancy(title_case("Toggle Bot Free Mode")), callback_data="admin_toggle_free_mode")],
@@ -12154,6 +12173,34 @@ async def handle_incoming_text_or_file(
             )
             return
 
+        if state in {"waiting_test_service_base_url", "waiting_test_service_api_key"} and update.message.text:
+            if not is_admin(user_id):
+                user_search_state[user_id] = None
+                await update.message.reply_text("❌ Admin-only action.")
+                return
+            value = update.message.text.strip()
+            if state == "waiting_test_service_base_url":
+                if not re.match(r"^https?://[^\s]+$", value):
+                    await update.message.reply_text("❌ Valid http/https base URL bhejein.")
+                    return
+                bot_settings["test_service_base_url"] = value.rstrip("/")
+                label = "Base URL"
+            else:
+                if not value or len(value) > 512:
+                    await update.message.reply_text("❌ Valid API key bhejein.")
+                    return
+                bot_settings["test_service_api_key"] = value
+                label = "API key"
+            saved = await db_save_doc(col_settings, "bot_settings", bot_settings)
+            if not saved:
+                await update.message.reply_text("❌ Test Service setting save nahi hui.")
+                return
+            user_search_state[user_id] = None
+            await update.message.reply_text(
+                f"✅ Test Service {label} save ho gaya.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(btn_fancy(title_case("Test Service API Settings")), callback_data="admin_test_service_settings")]]))
+            return
+
         if state == "waiting_firebase_block_url" and update.message.text:
             if not is_admin(user_id):
                 user_search_state[user_id] = None
@@ -15448,6 +15495,149 @@ def _gmail_service_sync():
     if not creds.valid:
         raise RuntimeError("Gmail OAuth token is invalid or expired; reconnect Gmail.")
     return build("gmail", "v1", credentials=creds, cache_discovery=False)
+
+
+def _gmail_has_keyword_sync(keyword: str, after_ms: Optional[int] = None) -> bool:
+    """Return whether the configured Gmail mailbox contains the exact phrase."""
+    service = _gmail_service_sync()
+    query = "in:anywhere newer_than:2d"
+    response = service.users().messages().list(
+        userId="me", q=query, maxResults=50
+    ).execute()
+    wanted = str(keyword or "").casefold().strip()
+    if not wanted:
+        return False
+    for item in response.get("messages", []):
+        try:
+            message = service.users().messages().get(
+                userId="me", id=item["id"], format="full"
+            ).execute()
+            internal_ms = int(message.get("internalDate", 0) or 0)
+            if after_ms and internal_ms < int(after_ms):
+                continue
+            payload = message.get("payload", {})
+            headers = payload.get("headers", [])
+            header_map = {h.get("name", "").lower(): h.get("value", "") for h in headers}
+            searchable = " ".join([
+                header_map.get("subject", ""),
+                header_map.get("from", ""),
+                _decode_gmail_payload(payload),
+            ])
+            if wanted in _clean_mail_text(searchable).casefold():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _test_service_api_status(phone: str) -> str:
+    """Call /api/v1/send-otp and normalize the provider response."""
+    base_url = get_test_service_base_url()
+    api_key = get_test_service_api_key()
+    if not base_url or not api_key:
+        return "not_configured"
+    endpoint = f"{base_url}/api/v1/send-otp"
+    timeout = aiohttp.ClientTimeout(total=TEST_SERVICE_REQUEST_TIMEOUT_SECONDS, connect=5, sock_read=10)
+    try:
+        session = await get_http_session()
+        async with session.post(
+            endpoint,
+            headers={"Content-Type": "application/json", "X-API-Key": api_key, "Accept": "application/json"},
+            json={"phone": str(phone)},
+            timeout=timeout,
+        ) as response:
+            raw = await response.text()
+            try:
+                payload = json.loads(raw)
+            except (TypeError, ValueError):
+                payload = {}
+            searchable = " ".join([
+                str(payload), raw, str(payload.get("status", "")),
+                str(payload.get("message", "")), str(payload.get("detail", "")),
+            ]).casefold()
+            if "already registered" in searchable or "already_registered" in searchable:
+                return "already_registered"
+            if "otp sent" in searchable or "otp_sent" in searchable:
+                return "otp_sent"
+            if response.status >= 400:
+                logger.warning("Test Service API returned HTTP %s for %s: %s", response.status, phone, raw[:300])
+                return "api_error"
+            return "unknown"
+    except Exception as exc:
+        logger.warning("Test Service API request failed for %s (%s)", phone, type(exc).__name__)
+        return "api_error"
+
+
+async def _mailbox_keyword_found(keyword: str, after_ms: int) -> bool:
+    deadline = time.monotonic() + TEST_SERVICE_MAILBOX_WAIT_SECONDS
+    while True:
+        try:
+            if await asyncio.to_thread(_gmail_has_keyword_sync, keyword, after_ms):
+                return True
+        except Exception as exc:
+            logger.warning("Test Service mailbox check failed (%s)", type(exc).__name__)
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(2)
+
+
+async def test_service_for_server(query: Any, user_id: int, srv_name: str, context: Any) -> None:
+    """Try server numbers in order until API/mailbox verification succeeds."""
+    if not get_test_service_api_key():
+        await safe_query_answer(query, "Test Service API key admin panel se set nahi hai.", show_alert=True)
+        return
+    try:
+        pool = await get_user_available_device_pool(user_id, srv_name)
+    except Exception as exc:
+        logger.warning("Test Service pool load failed (%s)", type(exc).__name__)
+        await safe_query_answer(query, "Numbers load nahi ho paaye. Dobara try karein.", show_alert=True)
+        return
+    if not pool:
+        await safe_query_answer(query, "Is server par test karne ke liye number nahi hai.", show_alert=True)
+        return
+
+    await safe_edit_message_html(
+        query,
+        f"🧪 <b>Test Service</b>\n\nServer <code>{html.escape(str(srv_name))}</code> ke numbers check ho rahe hain...",
+        None, parse_mode="HTML")
+    session_started_ms = int(time.time() * 1000)
+    for item in list(pool):
+        phone = exact_source_clean_number(item.get("sim"))
+        if not phone:
+            continue
+        request_started_ms = int(time.time() * 1000)
+        status = await _test_service_api_status(phone)
+        if status == "already_registered":
+            await safe_edit_message_html(query, f"✅ <b>{phone}</b> already registered hai. Connect ho raha hai...", None, parse_mode="HTML")
+            fresh_pool = recent_otp_device_pool(srv_name)
+            idx = next((i for i, candidate in enumerate(fresh_pool) if candidate.get("key") == item.get("key")), -1)
+            if idx >= 0:
+                await show_device_dashboard(query, user_id, srv_name, idx, selected_idx=idx, context=context)
+                return
+        elif status == "otp_sent":
+            await safe_edit_message_html(query, f"📨 <b>{phone}</b> par OTP sent hai. Mailbox check ho raha hai...", None, parse_mode="HTML")
+            if await _mailbox_keyword_found(get_test_service_keyword(), request_started_ms):
+                await safe_edit_message_html(query, f"✅ Mailbox mein <code>{html.escape(get_test_service_keyword())}</code> mil gaya. Connect ho raha hai...", None, parse_mode="HTML")
+                fresh_pool = recent_otp_device_pool(srv_name)
+                idx = next((i for i, candidate in enumerate(fresh_pool) if candidate.get("key") == item.get("key")), -1)
+                if idx >= 0:
+                    await show_device_dashboard(query, user_id, srv_name, idx, selected_idx=idx, context=context)
+                    return
+            await remove_cached_device_from_pool(srv_name, item)
+            continue
+        elif status == "not_configured":
+            await safe_query_answer(query, "Test Service API URL/key admin panel se configure karein.", show_alert=True)
+            return
+        else:
+            # API/network/unknown responses are not treated as a failed number.
+            continue
+
+    await safe_edit_message_html(
+        query,
+        "❌ Kisi number par required registration/mailbox verification nahi mili; failed OTP numbers pool se remove kar diye gaye.",
+        InlineKeyboardMarkup([[InlineKeyboardButton(btn_fancy(title_case("Back To Servers")), callback_data="server_menu")]]),
+        parse_mode="HTML")
 
 
 def _find_matching_gmail_payment_sync(request_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -19918,6 +20108,32 @@ async def button_handler(
         await send_deposit_qr_prompt(update, context, amt, provider_account=1)
         return
 
+    elif data == "admin_test_service_settings":
+        if not is_admin(user_id):
+            return
+        masked_key = (get_test_service_api_key()[:4] + "***" if get_test_service_api_key() else "Not set")
+        await safe_edit_message_html(
+            query,
+            "🧪 <b>Test Service API Settings</b>\n\n"
+            f"Base URL: <code>{html.escape(get_test_service_base_url() or 'Not set')}</code>\n"
+            f"API key: <code>{html.escape(masked_key)}</code>\n"
+            f"Mailbox keyword: <code>{html.escape(get_test_service_keyword())}</code>",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton(btn_fancy(title_case("Set Base URL")), callback_data="admin_test_service_base_url")],
+                [InlineKeyboardButton(btn_fancy(title_case("Set API Key")), callback_data="admin_test_service_api_key")],
+                [InlineKeyboardButton(btn_fancy(title_case("Admin Panel")), callback_data="admin_panel")],
+            ]), parse_mode="HTML")
+    elif data == "admin_test_service_base_url":
+        if not is_admin(user_id):
+            return
+        user_search_state[user_id] = "waiting_test_service_base_url"
+        await safe_edit_message_html(query, "Test Service base URL bhejein (example: https://example.com)", InlineKeyboardMarkup([[InlineKeyboardButton(btn_fancy(title_case("Cancel")), callback_data="admin_test_service_settings")]]))
+    elif data == "admin_test_service_api_key":
+        if not is_admin(user_id):
+            return
+        user_search_state[user_id] = "waiting_test_service_api_key"
+        await safe_edit_message_html(query, "Test Service API key bhejein:", InlineKeyboardMarkup([[InlineKeyboardButton(btn_fancy(title_case("Cancel")), callback_data="admin_test_service_settings")]]))
+
     elif data == "admin_set_manual_upi":
         if not is_admin(user_id):
             return
@@ -22158,6 +22374,7 @@ async def button_handler(
             return
 
         keyboard = [
+            [InlineKeyboardButton(btn_fancy(title_case("Test Service")), callback_data=f"test_service_{srv_name}")],
             [InlineKeyboardButton(btn_fancy(title_case("Single Number")), callback_data=f"mode_single_{srv_name}")],
             [InlineKeyboardButton(btn_fancy(title_case("Multiple Number (Grid)")), callback_data=f"grid_page_{srv_name}_0")],
             [InlineKeyboardButton(btn_fancy(title_case("Multiple Number (10)")), callback_data=f"mode_multiple_{srv_name}")],
@@ -22173,6 +22390,17 @@ async def button_handler(
         )
         await safe_edit_message_html(
             query, text_content, InlineKeyboardMarkup(keyboard), parse_mode="HTML")
+
+    elif data.startswith("test_service_"):
+        if not can_use_paid_service(user_id):
+            lock_text, lock_markup = build_access_locked_prompt()
+            await safe_edit_message_html(query, lock_text, lock_markup)
+            return
+        srv_name = data.removeprefix("test_service_")
+        if srv_name not in servers_data:
+            await safe_query_answer(query, "Server nahi mila.", show_alert=True)
+            return
+        await test_service_for_server(query, user_id, srv_name, context)
 
     elif data.startswith("mode_multiple_"):
         if not can_use_paid_service(user_id):
