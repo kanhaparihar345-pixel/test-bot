@@ -15568,9 +15568,16 @@ async def _test_service_api_status(phone: str) -> str:
         return "api_error"
 
 
-async def _mailbox_keyword_found(keyword: str, after_ms: int) -> bool:
+async def _mailbox_keyword_found(
+    keyword: str, after_ms: int, progress_callback: Any = None,
+) -> bool:
     deadline = time.monotonic() + TEST_SERVICE_MAILBOX_WAIT_SECONDS
+    check_number = 0
     while True:
+        check_number += 1
+        if progress_callback is not None:
+            await progress_callback(
+                f"📬 Mailbox scan {check_number}: <code>{html.escape(keyword)}</code> search ho raha hai...")
         try:
             if await asyncio.to_thread(_gmail_has_keyword_sync, keyword, after_ms):
                 return True
@@ -15580,6 +15587,23 @@ async def _mailbox_keyword_found(keyword: str, after_ms: int) -> bool:
         if time.monotonic() >= deadline:
             return False
         await asyncio.sleep(2)
+
+
+async def _render_test_service_progress(
+    query: Any, srv_name: str, attempt: int, total: int,
+    phone: str, step: str, history: List[str], spinner: str = "🔄",
+) -> None:
+    visible_history = history[-6:]
+    history_text = "\n".join(f"{index}. {line}" for index, line in enumerate(visible_history, 1))
+    text = (
+        f"{spinner} <b>Test Service — testing number</b>\n"
+        f"Server: <code>{html.escape(str(srv_name))}</code> · "
+        f"Number <b>{attempt}/{total}</b>\n"
+        f"📱 <code>{html.escape(str(phone))}</code>\n\n"
+        f"<b>Current step:</b> {step}\n\n"
+        f"<b>Progress log:</b>\n{history_text or 'Starting...'}"
+    )
+    await safe_edit_message_html(query, text, None, parse_mode="HTML")
 
 
 async def test_service_for_server(query: Any, user_id: int, srv_name: str, context: Any) -> None:
@@ -15601,29 +15625,58 @@ async def test_service_for_server(query: Any, user_id: int, srv_name: str, conte
         query,
         f"🧪 <b>Test Service</b>\n\nServer <code>{html.escape(str(srv_name))}</code> ke numbers check ho rahe hain...",
         None, parse_mode="HTML")
-    session_started_ms = int(time.time() * 1000)
-    for item in list(pool):
+    total_numbers = len(pool)
+    history: List[str] = []
+    for attempt, item in enumerate(list(pool), 1):
         phone = exact_source_clean_number(item.get("sim"))
         if not phone:
             continue
         request_started_ms = int(time.time() * 1000)
+        history.append(f"🔎 <code>{phone}</code> — API request start")
+        await _render_test_service_progress(
+            query, srv_name, attempt, total_numbers, phone,
+            "Number API ko request bheji ja rahi hai", history, "⏳")
+        for spinner in ("🔄", "⏳"):
+            await asyncio.sleep(0.35)
+            await _render_test_service_progress(
+                query, srv_name, attempt, total_numbers, phone,
+                "Number API response ka wait ho raha hai", history, spinner)
         status = await _test_service_api_status(phone)
         if status == "already_registered":
-            await safe_edit_message_html(query, f"✅ <b>{phone}</b> already registered hai. Connect ho raha hai...", None, parse_mode="HTML")
+            history.append(f"✅ <code>{phone}</code> — already registered")
+            await _render_test_service_progress(
+                query, srv_name, attempt, total_numbers, phone,
+                "Already registered mila — number connect ho raha hai", history, "✅")
             fresh_pool = recent_otp_device_pool(srv_name)
             idx = next((i for i, candidate in enumerate(fresh_pool) if candidate.get("key") == item.get("key")), -1)
             if idx >= 0:
                 await show_device_dashboard(query, user_id, srv_name, idx, selected_idx=idx, context=context)
                 return
         elif status == "otp_sent":
-            await safe_edit_message_html(query, f"📨 <b>{phone}</b> par OTP sent hai. Mailbox check ho raha hai...", None, parse_mode="HTML")
-            if await _mailbox_keyword_found(get_test_service_keyword(), request_started_ms):
-                await safe_edit_message_html(query, f"✅ Mailbox mein <code>{html.escape(get_test_service_keyword())}</code> mil gaya. Connect ho raha hai...", None, parse_mode="HTML")
+            history.append(f"📨 <code>{phone}</code> — OTP sent")
+            await _render_test_service_progress(
+                query, srv_name, attempt, total_numbers, phone,
+                "OTP sent — mailbox verification start", history, "📨")
+            async def mailbox_progress(step: str) -> None:
+                await _render_test_service_progress(
+                    query, srv_name, attempt, total_numbers, phone,
+                    step, history, "📬")
+            if await _mailbox_keyword_found(
+                get_test_service_keyword(), request_started_ms, mailbox_progress):
+                history.append(f"✅ <code>{phone}</code> — keyword found")
+                await _render_test_service_progress(
+                    query, srv_name, attempt, total_numbers, phone,
+                    "Keyword mil gaya — number connect ho raha hai", history, "✅")
                 fresh_pool = recent_otp_device_pool(srv_name)
                 idx = next((i for i, candidate in enumerate(fresh_pool) if candidate.get("key") == item.get("key")), -1)
                 if idx >= 0:
                     await show_device_dashboard(query, user_id, srv_name, idx, selected_idx=idx, context=context)
                     return
+            history.append(f"🗑️ <code>{phone}</code> — keyword nahi mila, number removed")
+            await _render_test_service_progress(
+                query, srv_name, attempt, total_numbers, phone,
+                "Keyword nahi mila — number pool se remove ho raha hai", history, "🗑️")
+            await asyncio.sleep(0.35)
             await remove_cached_device_from_pool(srv_name, item)
             continue
         elif status == "not_configured":
@@ -15631,6 +15684,10 @@ async def test_service_for_server(query: Any, user_id: int, srv_name: str, conte
             return
         else:
             # API/network/unknown responses are not treated as a failed number.
+            history.append(f"⚠️ <code>{phone}</code> — API response: {status}; next number")
+            await _render_test_service_progress(
+                query, srv_name, attempt, total_numbers, phone,
+                f"Response <code>{html.escape(status)}</code> — next number try hoga", history, "⚠️")
             continue
 
     await safe_edit_message_html(
